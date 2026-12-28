@@ -1,13 +1,13 @@
-const CACHE_NAME = 'the-card-map-v30.5';
+const CACHE_NAME = 'the-card-map-v30.6';
 const APP_SHELL = [
   './',
   './index.html',
-  './styles.css?v=30.2',
+  './styles.css?v=30.6',
   './app.js?v=23',
   './trip-tools.js?v=30.1',
   './tester-polish.js?v=26',
   './card-identity.js?v=27.1',
-  './ui-polish.js?v=30.5',
+  './ui-polish.js?v=30.6',
   './pwa.js?v=30.3',
   './manifest.webmanifest',
   './offline.html',
