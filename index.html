@@ -58,7 +58,7 @@
     <section class="filters card">
       <label>
         <span>Search</span>
-        <input id="searchInput" type="search" placeholder="City, venue or show name">
+        <input id="searchInput" type="search" placeholder="Town, postcode, venue or show name">
       </label>
       <label>
         <span>Region</span>
@@ -90,11 +90,17 @@
         <button id="clearLocationBtn" type="button" class="secondary" hidden>Clear distance sorting</button>
         <div class="location-or">or enter a town / UK postcode</div>
         <div class="place-row">
-          <input id="placeInput" type="text" placeholder="Town or UK postcode" autocomplete="postal-code" autocapitalize="characters">
+          <input id="placeInput" type="text" placeholder="Town or UK postcode (e.g. HU1)" aria-label="Town or UK postcode" autocomplete="off" autocapitalize="words" maxlength="120">
           <button id="placeBtn" type="button" class="secondary">Set location</button>
         </div>
+        <div id="placeResultsWrap" hidden>
+          <label for="placeResults">Matching locations</label>
+          <select id="placeResults" aria-label="Choose a matching location"></select>
+        </div>
+        <small class="muted">Try a full postcode, postcode district or town. For towns with the same name, add a county or country after a comma. Searches use online location services.</small>
       </div>
-            <p id="locationStatus" class="status"></p>
+      <p id="locationStatus" class="status" role="status" aria-live="polite"></p>
+      <small class="muted">Location data: <a href="https://postcodes.io/docs/licences/" target="_blank" rel="noopener noreferrer">Postcodes.io / Ordnance Survey and Royal Mail</a>; <a href="https://www.opendatani.gov.uk/dataset/osni-open-data-gazetteer-place-names" target="_blank" rel="noopener noreferrer">OSNI Open Data</a>. Approximate locations only. Contains Crown copyright and database right data.</small>
     </section>
 
 
@@ -233,7 +239,8 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
-  <script src="app.js?v=23"></script>
+  <script src="location-lookup.js?v=1"></script>
+  <script src="app.js?v=31"></script>
   <script src="trip-tools.js?v=30.1"></script>
   <script src="tester-polish.js?v=26"></script>
   <script src="card-identity.js?v=27.1"></script>
