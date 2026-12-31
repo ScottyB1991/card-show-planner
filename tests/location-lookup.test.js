@@ -81,10 +81,15 @@ test("NI and GB ambiguity is surfaced and NI qualifier searches only the NI gaze
   const result = await api.resolve("Bangor", m);
   assert.equal(result.status, "choose");
   assert.equal(result.candidates.length, 2);
-  const ni = await api.resolve("Bangor, Northern Ireland", m);
+  const ni = await api.resolve("Bangor, Northern Ireland", mock({ failure: true }));
   assert.equal(ni.status, "found");
   assert.match(ni.candidates[0].label, /Northern Ireland/);
-  assert.equal(m.calls.filter(url => url.includes("spatialni.gov.uk")).length, 1);
+  assert.equal(m.calls.filter(url => url.includes("spatialni.gov.uk")).length, 0);
+  const saved = await api.resolve("Derry, Northern Ireland", mock({ failure: true }));
+  assert.equal(saved.status, "found");
+  assert.match(saved.candidates[0].label, /Londonderry/);
+  assert.ok(Math.abs(saved.candidates[0].latitude - 54.995) < 0.002);
+  assert.equal(require("../ni-places.js").length, 336);
 });
 test("prefix only suggests rather than setting wrong nearest location", async () => {
   const api = fresh(), m = mock({ gb: [place("Bridlington", "England", "East Riding of Yorkshire", "YO15", 54.09, -0.19)] });
@@ -171,4 +176,20 @@ test("manual location UI keeps selected location, restores it and ignores stale 
   ctx.applyEnteredPlace(ctx.placeChoices[1]);
   assert.equal(ctx.userLocation.latitude,reading.latitude);
   assert.ok(renders>=4);
+});
+
+test("all 336 official NI records are available without an external gazetteer service", async () => {
+  const fs = require("node:fs"), vm = require("node:vm");
+  const ctx = vm.createContext({ AbortController, setTimeout, clearTimeout });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../ni-places.js"), "utf8"), ctx);
+  vm.runInContext(fs.readFileSync(file, "utf8"), ctx);
+  assert.equal(ctx.CardMapNIPlaces.length, 336);
+  const names = [...new Set(ctx.CardMapNIPlaces.map(r=>r[0]))];
+  let networkCalls = 0;
+  for (const name of names) {
+    const result = await ctx.CardMapLocation.resolve(name + ", Northern Ireland", { fetcher: async () => { networkCalls++; throw Error("offline"); } });
+    assert.ok(result.status === "found" || result.status === "choose", name);
+    assert.ok(result.candidates.length > 0, name);
+  }
+  assert.equal(networkCalls, 0);
 });
