@@ -193,3 +193,21 @@ test("all 336 official NI records are available without an external gazetteer se
   }
   assert.equal(networkCalls, 0);
 });
+
+test("legacy tester polish retains dark mode without intercepting town or postcode events", () => {
+  const fs = require("node:fs"), vm = require("node:vm");
+  const listeners = [], storage = new Map();
+  const themeBtn = { addEventListener(event, cb) { listeners.push({ id: "themeToggleBtn", event, cb }); }, setAttribute() {} };
+  const doc = { documentElement: { dataset: {} }, getElementById(id) {
+    if (id === "themeToggleBtn") return themeBtn;
+    return { addEventListener(event, cb) { listeners.push({ id, event, cb }); } };
+  }, querySelector() { return { setAttribute() {} }; } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../tester-polish.js"), "utf8"), {
+    document: doc, localStorage: { getItem(k) { return storage.get(k); }, setItem(k,v) { storage.set(k,v); } }
+  });
+  assert.deepEqual(listeners.map(({id,event}) => [id,event]), [["themeToggleBtn","click"]]);
+  assert.equal(doc.documentElement.dataset.theme, "light");
+  listeners[0].cb();
+  assert.equal(doc.documentElement.dataset.theme, "dark");
+  assert.equal(storage.get("tcm_theme"), "dark");
+});
