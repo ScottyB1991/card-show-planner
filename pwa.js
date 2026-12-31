@@ -26,11 +26,56 @@
     installDialog.showModal();
   }
 
-  if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./service-worker.js').catch(() => {});
-    });
+  // Keep installed web apps (including Android browser-backed installs) fresh
+  // without interrupting a user's current session or touching saved data.
+  const updateNotice = document.getElementById('appUpdateNotice');
+  const refreshButtons = [document.getElementById('refreshAppBtn'), document.getElementById('applyAppUpdateBtn')].filter(Boolean);
+  const sw = navigator.serviceWorker;
+  let registration = null;
+  let checkPending = null;
+  let lastCheck = -Infinity;
+  let refreshing = false;
+
+  async function checkForUpdate(force = false) {
+    if (!sw || navigator.onLine === false) return;
+    if (checkPending) return checkPending;
+    if (!force && Date.now() - lastCheck < 30000) return;
+    lastCheck = Date.now();
+    checkPending = (async () => {
+      try {
+        if (!registration) {
+          registration = await sw.register('./service-worker.js', { updateViaCache: 'none' });
+        }
+        await registration.update();
+      } catch (_) { /* Offline or unsupported. Keep the working app. */ }
+    })();
+    try { await checkPending; } finally { checkPending = null; }
   }
+
+  if (sw) {
+    let previousController = sw.controller;
+    sw.addEventListener('controllerchange', () => {
+      if (previousController && sw.controller && previousController !== sw.controller && updateNotice) {
+        updateNotice.hidden = false;
+      }
+      previousController = sw.controller;
+    });
+    window.addEventListener('load', () => checkForUpdate());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') return checkForUpdate();
+    });
+    window.addEventListener('pageshow', event => { if (event.persisted) checkForUpdate(); });
+    window.addEventListener('online', () => checkForUpdate(true));
+  }
+
+  // A tap is an explicit refresh; a detected update never reloads automatically.
+  for (const button of refreshButtons) button.addEventListener('click', async () => {
+    if (refreshing) return;
+    refreshing = true;
+    refreshButtons.forEach(button => { button.disabled = true; });
+    await Promise.race([checkForUpdate(true), new Promise(resolve => setTimeout(resolve, 4000))]);
+    window.location.reload();
+  });
 
   window.addEventListener('beforeinstallprompt', event => {
     event.preventDefault();
