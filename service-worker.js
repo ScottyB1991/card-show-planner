@@ -1,10 +1,11 @@
-const CACHE_NAME = 'the-card-map-v31';
+const CACHE_NAME = 'the-card-map-v31.1';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css?v=30.6',
-  './location-lookup.js?v=1',
-  './app.js?v=31',
+  './ni-places.js?v=1',
+  './location-lookup.js?v=2',
+  './app.js?v=31.1',
   './trip-tools.js?v=30.1',
   './tester-polish.js?v=26',
   './card-identity.js?v=27.1',
