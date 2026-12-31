@@ -167,5 +167,7 @@ test('offline cache version and HTML script version match', () => {
   const placeVersion = html.match(/location-lookup\.js\?v=([\d.]+)/)[1];
   assert.ok(worker.includes(`./app.js?v=${appVersion}`));
   assert.ok(worker.includes(`./location-lookup.js?v=${placeVersion}`));
+  const niVersion = html.match(/ni-places\.js\?v=([\d.]+)/)[1];
+  assert.ok(worker.includes(`./ni-places.js?v=${niVersion}`));
   assert.ok(worker.includes(`the-card-map-v${appVersion}`));
 });

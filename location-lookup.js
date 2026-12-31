@@ -1,13 +1,13 @@
 // Manual UK place lookup. Only submitted queries leave the device.
 // Sources: https://postcodes.io/docs/ and the OSNI Open Data place names gazetteer.
 (function (root, factory) {
-  const api = factory();
+  const niPlaces = typeof module === "object" && module.exports ? require("./ni-places.js") : root.CardMapNIPlaces;
+  const api = factory(niPlaces || []);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.CardMapLocation = api;
-})(globalThis, function () {
+})(globalThis, function (niPlaces) {
   "use strict";
   const POSTCODES = "https://api.postcodes.io";
-  const NI_DATA = "https://services.spatialni.gov.uk/opendata/rest/services/OSNIVector/OSNIOpenData_Gazetteers/MapServer/1/query?where=1%3D1&outFields=*&outSR=4326&f=geojson";
   const UK_COUNTRIES = ["England", "Scotland", "Wales", "Northern Ireland"];
   const PLACE_TYPES = /^(capital city|city|town|village|hamlet|suburban area|other settlement)$/i;
   const FULL = /^(?:GIR0AA|[A-Z]{1,2}\d[A-Z\d]?\d[A-Z]{2})$/;
@@ -90,33 +90,33 @@
       return item ? [{ item, exact }] : [];
     });
   }
-  // The gazetteer contains public mapping-label positions, not precise addresses.
-  // No user query is sent to this dataset endpoint; fetch and reuse it once per session.
-  let niDataPromise;
-  let niRetryAfter = 0;
-  async function niCandidates(query, fetcher) {
-    if (!niDataPromise) {
-      if (Date.now() < niRetryAfter) throw new Error("NI gazetteer temporarily unavailable");
-      niDataPromise = getJSON(NI_DATA, fetcher, 3000).then(body => {
-        if (!Array.isArray(body?.features)) throw new Error("NI gazetteer unavailable");
-        return body.features;
-      }).catch(error => { niDataPromise = null; niRetryAfter = Date.now() + 60000; throw error; });
-    }
-    const features = await niDataPromise;
-    return features.flatMap(feature => {
-      if (feature?.geometry?.type !== "Point") return [];
-      const [longitude, latitude] = feature.geometry.coordinates || [];
-      const props = feature.properties || {};
-      const names = Object.entries(props).filter(([key, value]) =>
-        /name|placename|settlement/i.test(key) && typeof value === "string" && value.trim()).map(([,value]) => value);
-      const exact = names.some(name => normalize(name) === query.key);
-      const prefix = names.some(name => normalize(name).startsWith(query.key));
+  // The bundled, openly licensed OSNI gazetteer avoids cross-origin service
+  // failures and covers 336 Northern Irish towns and villages even offline.
+  const NI_REFERENCE_TOWNS = new Set(["Belfast","Bangor","Lisburn","Newry","Armagh",
+    "Londonderry","Enniskillen","Omagh","Coleraine","Dungannon","Ballymena","Larne",
+    "Newtownards","Ballycastle","Limavady","Cookstown","Magherafelt","Downpatrick",
+    "Banbridge","Strabane","Ballymoney","Portadown","Lurgan"]);
+  function nearestReference(latitude, longitude, name) {
+    const candidates = niPlaces.filter(row => NI_REFERENCE_TOWNS.has(row[0]) && row[0] !== name);
+    const distance = row => (row[1] - latitude) ** 2 + ((row[2] - longitude) * Math.cos(latitude * Math.PI / 180)) ** 2;
+    return candidates.sort((a,b) => distance(a) - distance(b))[0]?.[0] || "";
+  }
+  function niCandidates(query) {
+    const duplicate = new Set(niPlaces.filter((row, i) => niPlaces.findIndex(item => item[0] === row[0]) !== i).map(row=>row[0]));
+    return niPlaces.flatMap(([name, latitude, longitude]) => {
+      const keys = [normalize(name)];
+      if (name === "Londonderry") keys.push("derry");
+      const exact = keys.includes(query.key);
+      const prefix = keys.some(key => key.startsWith(query.key));
       if (!exact && !prefix) return [];
-      const name = names.find(name => normalize(name) === query.key) || names.find(name => normalize(name).startsWith(query.key));
-      const details = [...Object.values(props).filter(value => typeof value === "string"), "Northern Ireland"].join(", ");
-      if (!matchQualifier(details, query.qualifier)) return [];
-      const item = choice(latitude, longitude, name + ", Northern Ireland", "town centre", details);
-      return item ? [{ item, exact }] : [];
+      const nearby = duplicate.has(name) ? nearestReference(latitude, longitude, name) : "";
+      const label = name + (name === "Londonderry" ? " / Derry" : "") +
+        (nearby ? " (near " + nearby + ")" : "") + ", Northern Ireland";
+      const qualified = !query.qualifier || matchQualifier(label, query.qualifier);
+      const item = choice(latitude, longitude, label, "town centre", label);
+      // The source does not include counties; if one is entered, offer a
+      // choice rather than guessing that the county matches.
+      return item ? [{ item, exact: exact && qualified }] : [];
     });
   }
   async function resolve(value, options = {}) {
@@ -138,8 +138,8 @@
     const qualifier = normalize(input.qualifier);
     const onlyNI = qualifier === "northern ireland" || qualifier === "ni";
     const niQuery = qualifier === "ni" ? { ...input, qualifier: "Northern Ireland" } : input;
-    // Query both gazetteers for an unqualified town (e.g. Bangor), so an
-    // exact match in Great Britain does not silently hide a Northern Irish one.
+    // Check both the live GB lookup and the bundled NI gazetteer for an
+    // unqualified town (e.g. Bangor), so neither jurisdiction is hidden.
     const onlyGB = ["england", "scotland", "wales"].includes(qualifier);
     const searches = [];
     if (!onlyNI) searches.push((async () => {
@@ -149,10 +149,7 @@
         return placeCandidates(body?.result, { ...input, key: normalize(lookupName) });
       } catch (_) { unavailable = true; return []; }
     })());
-    if (!onlyGB) searches.push((async () => {
-      try { return await niCandidates(niQuery, fetcher); }
-      catch (_) { unavailable = true; return []; }
-    })());
+    if (!onlyGB) searches.push(Promise.resolve(niCandidates(niQuery)));
     results = (await Promise.all(searches)).flat();
     const exact = dedupe(results.filter(r => r.exact).map(r => r.item));
     if (exact.length) return { status: exact.length === 1 ? "found" : "choose", candidates: exact };
