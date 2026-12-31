@@ -45,6 +45,7 @@ async function hydrate(events, { cached = {}, lookup, onRender } = {}) {
     eventsList: {}, countLabel: {}
   };
   const context = {
+    CardMapLocation: require("../location-lookup.js"),
     $: id => fields[id],
     updateMatchFilterUI() {}, renderScoutPicks() {},
     matchesOnly: false, userLocation: null, currentView: 'list', lastFilteredEvents: [],
@@ -162,5 +163,9 @@ test('offline cache version and HTML script version match', () => {
   const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   const version = html.match(/ui-polish\.js\?v=([\d.]+)/)[1];
   assert.ok(worker.includes(`./ui-polish.js?v=${version}`));
-  assert.ok(worker.includes(`the-card-map-v${version}`));
+  const appVersion = html.match(/app\.js\?v=([\d.]+)/)[1];
+  const placeVersion = html.match(/location-lookup\.js\?v=([\d.]+)/)[1];
+  assert.ok(worker.includes(`./app.js?v=${appVersion}`));
+  assert.ok(worker.includes(`./location-lookup.js?v=${placeVersion}`));
+  assert.ok(worker.includes(`the-card-map-v${appVersion}`));
 });
