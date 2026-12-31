@@ -30,6 +30,9 @@ let matchesOnly = false;
 let currentUser = null;
 let userLocation = null;
 let userPlace = localStorage.getItem("csp_user_place") || "";
+const SAVED_PLACE_KEY = "csp_user_place_resolution_v2";
+let locationRequestId = 0;
+let placeChoices = [];
 let currentView = "list";
 let showsMap = null;
 let showMarkersLayer = null;
@@ -120,7 +123,7 @@ function normalizePlace(value) {
 }
 
 function postcodeArea(value) {
-  const m = String(value || "").toUpperCase().match(/^([A-Z]{1,2})/);
+  const m = String(value || "").trim().toUpperCase().match(/^([A-Z]{1,2})\d/);
   return m ? m[1] : "";
 }
 
@@ -137,9 +140,9 @@ async function preloadPostcodeCoordinates(events) {
   if (!codes.length) return;
   // postcodes.io supports bulk lookup. One request for all show postcodes,
   // rather than making dozens of individual geocoding requests.
-  try {
-    for (let i = 0; i < codes.length; i += 100) {
-      const chunk = codes.slice(i, i + 100);
+  for (let i = 0; i < codes.length; i += 100) {
+    const chunk = codes.slice(i, i + 100);
+    try {
       const response = await fetch("https://api.postcodes.io/postcodes", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ postcodes: chunk })
@@ -151,12 +154,12 @@ async function preloadPostcodeCoordinates(events) {
         if (loc && Number.isFinite(loc.latitude) && Number.isFinite(loc.longitude))
           postcodeCoordinates.set(String(row.query).replace(/\s+/g, "").toUpperCase(), [loc.latitude, loc.longitude]);
       }
+    } catch (error) {
+      console.warn("One batch of event postcode coordinates unavailable; using approximate town locations:", error);
     }
-    render();
-    if ($("accountDialog")?.open) renderAccount();
-  } catch (error) {
-    console.warn("Postcode coordinates unavailable; using approximate town locations:", error);
   }
+  render();
+  if ($("accountDialog")?.open) renderAccount();
 }
 function eventCoordinatePrecision(e) {
   if (fullEventPostcode(e) === "HU12PS" &&
@@ -172,7 +175,7 @@ function coordsForEvent(e) {
   if (postcodeCoords) return postcodeCoords;
   const city = normalizePlace(e.city || e.location || "");
   if (PLACE_CENTRES[city]) return PLACE_CENTRES[city];
-  const area = postcodeArea(e.postcode || e.address || e.venue || "");
+  const area = postcodeArea(fullEventPostcode(e));
   return POSTCODE_AREA_CENTRES[area] || null;
 }
 
@@ -520,7 +523,7 @@ function updateMatchFilterUI() {
 
 function render() {
   updateMatchFilterUI();
-  const q = $("searchInput").value.trim().toLowerCase();
+  const q = $("searchInput").value.trim();
   const region = $("regionSelect").value;
   const dateFilter = $("dateSelect").value;
   const now = new Date();
@@ -528,7 +531,6 @@ function render() {
   const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0);
   renderScoutPicks(today);
   let filtered = currentEvents.filter(e => {
-    const hay = [e.name,e.city,e.venue,e.postcode,e.region].join(" ").toLowerCase();
     const eventDate = e.date ? new Date(e.date + "T00:00:00") : null;
     // A multi-day show remains current until its final day. If end_date is
     // absent or earlier than the start date, fall back safely to date.
@@ -549,7 +551,7 @@ function render() {
       }
     }
     const preferenceMatches = !matchesOnly || matchingCardInterests(e).length > 0;
-    return (!q || hay.includes(q)) && (!region || e.region === region) && dateMatches && preferenceMatches;
+    return CardMapLocation.matchesEvent(e, q) && (!region || e.region === region) && dateMatches && preferenceMatches;
   });
   if (userLocation) {
     filtered = filtered.slice().sort((a, b) => {
@@ -1392,7 +1394,28 @@ function setLocationStatus(message, isError = false) {
   el.classList.toggle("error", isError);
 }
 
+function resetPlaceChoices() {
+  placeChoices = [];
+  const select = $("placeResults");
+  select.replaceChildren();
+  $("placeResultsWrap").hidden = true;
+}
+
+function cancelPlaceLookup() {
+  locationRequestId++;
+  resetPlaceChoices();
+  $("placeBtn").disabled = false;
+  $("placeInput").removeAttribute("aria-busy");
+}
+
+function clearSavedPlace() {
+  localStorage.removeItem("csp_user_place");
+  localStorage.removeItem(SAVED_PLACE_KEY);
+}
+
 function useMyLocation() {
+  cancelPlaceLookup();
+  const requestId = locationRequestId;
   if (!navigator.geolocation) {
     setLocationStatus("Location isn't available in this browser. You can enter a town or postcode instead.", true);
     return;
@@ -1400,18 +1423,21 @@ function useMyLocation() {
   setLocationStatus("Finding your location…");
   navigator.geolocation.getCurrentPosition(
     (position) => {
+      if (requestId !== locationRequestId) return;
       userLocation = {
         latitude: position.coords.latitude,
         longitude: position.coords.longitude,
         accuracy: position.coords.accuracy
       };
       userPlace = "";
-      localStorage.removeItem("csp_user_place");
+      clearSavedPlace();
+      $("placeInput").value = "";
       setLocationStatus("📍 Location found — shows are sorted nearest first. Mileage shown is approximate straight-line distance; Maps gives the real driving route.");
-      const clearBtn = $("clearLocationBtn"); if (clearBtn) clearBtn.hidden = false;
+      $("clearLocationBtn").hidden = false;
       render();
     },
     (error) => {
+      if (requestId !== locationRequestId) return;
       const messages = {
         1: "Location permission was declined. You can enter a town or postcode instead.",
         2: "We couldn't determine your location. Try again or enter a town/postcode.",
@@ -1423,35 +1449,138 @@ function useMyLocation() {
   );
 }
 
-function useEnteredPlace() {
+function applyEnteredPlace(item) {
+  if (!CardMapLocation.validCoords(item?.latitude, item?.longitude)) return;
+  cancelPlaceLookup();
+  userPlace = item.label;
+  userLocation = { latitude: item.latitude, longitude: item.longitude, accuracy: null, approximate: true };
+  $("placeInput").value = item.label;
+  // Save only the chosen search location on this device (never GPS coordinates).
+  localStorage.setItem("csp_user_place", userPlace);
+  localStorage.setItem(SAVED_PLACE_KEY, JSON.stringify({ label: item.label, latitude: item.latitude,
+    longitude: item.longitude, precision: item.precision }));
+  setLocationStatus(`📍 Using ${item.label} (${item.precision}) — shows are sorted nearest first. Mileage is approximate straight-line distance; Maps gives the real driving route.`);
+  $("clearLocationBtn").hidden = false;
+  render();
+}
+
+function showPlaceChoices(candidates) {
+  const select = $("placeResults");
+  resetPlaceChoices();
+  placeChoices = candidates;
+  const prompt = document.createElement("option");
+  prompt.value = "";
+  prompt.textContent = "Choose a matching location";
+  prompt.disabled = true;
+  prompt.selected = true;
+  select.appendChild(prompt);
+  candidates.forEach((item, i) => {
+    const option = document.createElement("option");
+    option.value = String(i);
+    option.textContent = item.label;
+    select.appendChild(option);
+  });
+  $("placeResultsWrap").hidden = false;
+  setLocationStatus("Choose the location you meant to sort nearby shows.");
+  select.focus();
+}
+
+async function knownPlaceFallback(input) {
+  const aliases = { "kingston upon hull": "hull", "newark on trent": "newark" };
+  const key = aliases[input.key] || input.key;
+  const entry = Object.entries(PLACE_CENTRES).find(([name]) => CardMapLocation.normalize(name) === key);
+  // Offline centres are only safe for unqualified exact names.
+  if (entry && !input.qualifier) {
+    const label = input.name;
+    return [CardMapLocation.choice(entry[1][0], entry[1][1], label, "approximate town centre (offline fallback)")].filter(Boolean);
+  }
+  // A current/known event with this exact town is also a useful fallback,
+  // especially for Northern Ireland. Never use a different town or area prefix.
+  const sameTown = currentEvents.filter(e => {
+    const town = e.city || e.location || "";
+    if (CardMapLocation.normalize(town) !== input.key) return false;
+    if (!input.qualifier) return true;
+    const context = CardMapLocation.normalize([e.region, e.address, e.venue, town,
+      /^BT\d/i.test(fullEventPostcode(e)) ? "Northern Ireland NI" : ""].filter(Boolean).join(" "));
+    return CardMapLocation.normalize(input.qualifier).split(" ").every(word => context.split(" ").includes(word));
+  });
+  for (const event of sameTown) {
+    const code = fullEventPostcode(event);
+    const coords = postcodeCoordinates.get(code);
+    if (coords) return [CardMapLocation.choice(coords[0], coords[1], input.name, "near a known show postcode")].filter(Boolean);
+  }
+  const code = sameTown.map(fullEventPostcode).find(Boolean);
+  if (code) {
+    try {
+      const response = await CardMapLocation.resolve(code);
+      const item = response.candidates[0];
+      if (item) return [{ ...item, label: input.name, precision: "near a known show postcode" }];
+    } catch (_) {}
+  }
+  return [];
+}
+
+async function useEnteredPlace() {
   const value = $("placeInput").value.trim();
+  cancelPlaceLookup();
   if (!value) {
     setLocationStatus("Enter a town or postcode first.", true);
     return;
   }
-  const normalized = normalizePlace(value);
-  let coords = PLACE_CENTRES[normalized] || null;
-  if (!coords) coords = POSTCODE_AREA_CENTRES[postcodeArea(value)] || null;
-  if (!coords) {
-    setLocationStatus("I don't have that town/postcode area stored yet. Use phone location for accurate nearest-show sorting.", true);
-    return;
+  const requestId = locationRequestId;
+  $("placeBtn").disabled = true;
+  $("placeInput").setAttribute("aria-busy", "true");
+  setLocationStatus(`Looking up ${value}…`);
+  try {
+    const result = await CardMapLocation.resolve(value, { fallback: knownPlaceFallback });
+    if (requestId !== locationRequestId) return;
+    if (result.status === "found" && result.candidates.length === 1) {
+      applyEnteredPlace(result.candidates[0]);
+    } else if (result.candidates.length) {
+      showPlaceChoices(result.candidates);
+    } else {
+      const messages = {
+        invalid: "Enter a town, full UK postcode or postcode district (e.g. HU1).",
+        "not-found": "No matching UK location found. Check the spelling or try a full postcode.",
+        unavailable: "The location lookup could not verify this place just now. Try a full postcode, try again later, or use your phone location."
+      };
+      setLocationStatus((messages[result.status] || messages.unavailable) +
+        (userLocation ? " Your previous distance sorting is still active." : ""), true);
+    }
+  } catch (_) {
+    if (requestId === locationRequestId) setLocationStatus("Location lookup is temporarily unavailable. Please try again." + (userLocation ? " Your previous distance sorting is still active." : ""), true);
+  } finally {
+    if (requestId === locationRequestId) {
+      $("placeBtn").disabled = false;
+      $("placeInput").removeAttribute("aria-busy");
+    }
   }
-  userPlace = value;
-  userLocation = { latitude: coords[0], longitude: coords[1], accuracy: null, approximate: true };
-  localStorage.setItem("csp_user_place", value);
-  setLocationStatus(`📍 Using ${value} — shows are sorted nearest first. Town/postcode distances are approximate straight-line distances; Maps gives the real driving route.`);
-  const clearBtn = $("clearLocationBtn"); if (clearBtn) clearBtn.hidden = false;
-  render();
 }
 
 function clearLocation() {
+  cancelPlaceLookup();
   userLocation = null;
   userPlace = "";
-  localStorage.removeItem("csp_user_place");
+  clearSavedPlace();
   $("placeInput").value = "";
-  const clearBtn = $("clearLocationBtn"); if (clearBtn) clearBtn.hidden = true;
+  $("clearLocationBtn").hidden = true;
   setLocationStatus("Distance sorting cleared.");
   render();
+}
+
+function restoreEnteredPlace() {
+  if (!userPlace || locationRequestId) return;
+  $("placeInput").value = userPlace;
+  try {
+    const item = JSON.parse(localStorage.getItem(SAVED_PLACE_KEY) || "null");
+    if (item && item.label === userPlace && typeof item.precision === "string" &&
+        CardMapLocation.validCoords(item.latitude, item.longitude)) {
+      applyEnteredPlace(item);
+      return;
+    }
+  } catch (_) {}
+  // Re-resolve legacy saved text rather than restoring the old broad-area guess.
+  useEnteredPlace();
 }
 
 async function signInOrSignUp(mode) {
@@ -1496,18 +1625,17 @@ $("useLocationBtn").addEventListener("click", useMyLocation);
 $("placeBtn").addEventListener("click", useEnteredPlace);
 $("clearLocationBtn").addEventListener("click", clearLocation);
 $("placeInput").addEventListener("keydown", (ev) => {
-  if (ev.key === "Enter") useEnteredPlace();
+  if (ev.key === "Enter") { ev.preventDefault(); useEnteredPlace(); }
 });
-if (userPlace) {
-  $("placeInput").value = userPlace;
-  const normalized = normalizePlace(userPlace);
-  const coords = PLACE_CENTRES[normalized] || POSTCODE_AREA_CENTRES[postcodeArea(userPlace)] || null;
-  if (coords) {
-    userLocation = { latitude: coords[0], longitude: coords[1], accuracy: null, approximate: true };
-    setLocationStatus(`📍 Using ${userPlace} — shows are sorted nearest first. Town/postcode distances are approximate straight-line distances; Maps gives the real driving route.`);
-    const clearBtn = $("clearLocationBtn"); if (clearBtn) clearBtn.hidden = false;
-  }
-}
+$("placeInput").addEventListener("input", () => {
+  cancelPlaceLookup();
+  setLocationStatus(userLocation ? "Your previous distance sorting is still active until you set a new location." : "");
+});
+$("placeResults").addEventListener("change", () => {
+  const index = $("placeResults").value;
+  if (index !== "" && placeChoices[Number(index)]) applyEnteredPlace(placeChoices[Number(index)]);
+});
+if (userPlace) $("placeInput").value = userPlace;
 
 async function init() {
   // Demo data is optional fallback data; Supabase remains the live source.
@@ -1521,6 +1649,7 @@ async function init() {
   $("regionSelect").innerHTML = `<option value="">All UK</option>` + regions.map(r => `<option value="${escAttr(r)}">${esc(regionName(r))}</option>`).join("");
   render();
   preloadPostcodeCoordinates(currentEvents);
+  restoreEnteredPlace();
   if (supabaseClient) {
     supabaseClient.auth.onAuthStateChange(async (_event, session) => {
       currentUser = session?.user || null;
